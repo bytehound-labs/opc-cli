@@ -32,7 +32,7 @@ fn is_connection_error(err: &OpcError) -> bool {
 /// type or rights, or the item does not exist in its address space
 /// (`OPC_E_BADTYPE`, `OPC_E_BADRIGHTS`, `OPC_E_UNKNOWNITEMID`,
 /// `OPC_E_INVALIDITEMID`). Everything else — including vendor codes
-/// such as Yokogawa's `0xC0041F47` — is treated as potentially
+/// such as vendor-specific station-binding codes — is treated as potentially
 /// caused by a stale per-connection station binding and is eligible
 /// for one reconnect-and-retry, bounded by [`ItemErrorBackoffs`].
 #[allow(clippy::cast_possible_wrap)]
@@ -198,8 +198,8 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
     ///
     /// A server can keep answering COM calls successfully while the
     /// items of one station fail with a vendor HRESULT on this
-    /// connection (observed as `Bad — 0xC0041F47` on every item of a
-    /// restarted Test Function station while siblings stayed Good).
+    /// connection (for example, every item of one station Bad while
+    /// siblings stay Good).
     /// A fresh `IOPCServer` connection rebinds the station, which is
     /// what a caller-side service restart achieves implicitly. When
     /// the first attempt returns a recoverable code and the
@@ -318,14 +318,14 @@ mod tests {
     use super::*;
 
     #[allow(clippy::cast_possible_wrap)]
-    const KNOWN_WEDGE_CODE: i32 = 0xC004_1F47_u32 as i32;
+    const VENDOR_CODE_EXAMPLE: i32 = 0xC004_1234_u32 as i32;
     #[allow(clippy::cast_possible_wrap)]
-    const OFFLINE_CODE: i32 = 0xC004_800B_u32 as i32;
+    const SECOND_VENDOR_CODE: i32 = 0xC004_5678_u32 as i32;
 
     #[test]
     fn classifier_recovers_vendor_codes_only() {
-        assert!(is_recoverable_item_error(KNOWN_WEDGE_CODE));
-        assert!(is_recoverable_item_error(OFFLINE_CODE));
+        assert!(is_recoverable_item_error(VENDOR_CODE_EXAMPLE));
+        assert!(is_recoverable_item_error(SECOND_VENDOR_CODE));
         assert!(!is_recoverable_item_error(0));
         for code in [
             0xC004_0004_u32,
@@ -347,27 +347,27 @@ mod tests {
         let mut backoffs = ItemErrorBackoffs::default();
         let t0 = Instant::now();
 
-        assert_eq!(backoffs.claim("Srv", KNOWN_WEDGE_CODE, t0), Some(t0));
+        assert_eq!(backoffs.claim("Srv", VENDOR_CODE_EXAMPLE, t0), Some(t0));
         // Immediate repeats are suppressed (60s first window).
         assert_eq!(
-            backoffs.claim("Srv", KNOWN_WEDGE_CODE, t0 + Duration::from_secs(30)),
+            backoffs.claim("Srv", VENDOR_CODE_EXAMPLE, t0 + Duration::from_secs(30)),
             None
         );
         // A different HRESULT is not suppressed by the first code.
         assert_eq!(
-            backoffs.claim("Srv", OFFLINE_CODE, t0 + Duration::from_secs(30)),
+            backoffs.claim("Srv", SECOND_VENDOR_CODE, t0 + Duration::from_secs(30)),
             Some(t0 + Duration::from_secs(30))
         );
         // After the window the same episode reclaims and advances.
         let t1 = t0 + Duration::from_secs(61);
-        assert_eq!(backoffs.claim("Srv", KNOWN_WEDGE_CODE, t1), Some(t0));
+        assert_eq!(backoffs.claim("Srv", VENDOR_CODE_EXAMPLE, t1), Some(t0));
         // Second window is the 300s step.
         assert_eq!(
-            backoffs.claim("Srv", KNOWN_WEDGE_CODE, t1 + Duration::from_secs(299)),
+            backoffs.claim("Srv", VENDOR_CODE_EXAMPLE, t1 + Duration::from_secs(299)),
             None
         );
         assert_eq!(
-            backoffs.claim("Srv", KNOWN_WEDGE_CODE, t1 + Duration::from_secs(300)),
+            backoffs.claim("Srv", VENDOR_CODE_EXAMPLE, t1 + Duration::from_secs(300)),
             Some(t0)
         );
     }
@@ -377,13 +377,13 @@ mod tests {
         let mut backoffs = ItemErrorBackoffs::default();
         let t0 = Instant::now();
         // Put the offline-station code into cooldown first.
-        assert_eq!(backoffs.claim("Srv", OFFLINE_CODE, t0), Some(t0));
+        assert_eq!(backoffs.claim("Srv", SECOND_VENDOR_CODE, t0), Some(t0));
 
-        let errors = [Some(OFFLINE_CODE), Some(KNOWN_WEDGE_CODE)];
+        let errors = [Some(SECOND_VENDOR_CODE), Some(VENDOR_CODE_EXAMPLE)];
         let t1 = t0 + Duration::from_secs(1);
         assert_eq!(
             claim_first_recoverable("Srv", &errors, &mut backoffs, t1),
-            Some((KNOWN_WEDGE_CODE, t1)),
+            Some((VENDOR_CODE_EXAMPLE, t1)),
             "a suppressed first code must not mask a later recoverable code"
         );
 
@@ -405,9 +405,9 @@ mod tests {
     fn backoff_clear_starts_a_fresh_episode() {
         let mut backoffs = ItemErrorBackoffs::default();
         let t0 = Instant::now();
-        assert_eq!(backoffs.claim("Srv", KNOWN_WEDGE_CODE, t0), Some(t0));
-        backoffs.clear("Srv", KNOWN_WEDGE_CODE);
+        assert_eq!(backoffs.claim("Srv", VENDOR_CODE_EXAMPLE, t0), Some(t0));
+        backoffs.clear("Srv", VENDOR_CODE_EXAMPLE);
         let t1 = t0 + Duration::from_secs(1);
-        assert_eq!(backoffs.claim("Srv", KNOWN_WEDGE_CODE, t1), Some(t1));
+        assert_eq!(backoffs.claim("Srv", VENDOR_CODE_EXAMPLE, t1), Some(t1));
     }
 }

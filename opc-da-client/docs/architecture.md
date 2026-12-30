@@ -67,8 +67,8 @@ evict a cached connection and trigger one retry, for every operation.
 
 Reads additionally recover from per-item HRESULTs. A server can keep answering
 COM calls while every item of one station fails with a vendor HRESULT on this
-connection (field case: `Bad — 0xC0041F47` from `Yokogawa.CSHIS_OPC.1` after a
-Test Function restart, siblings Good, cured only by a fresh connection). When
+connection (for example, every item of one station failing while siblings
+stay Good, cured only by a fresh connection). When
 a read returns a recoverable per-item code — anything except `S_OK`, the
 standard permanent codes `0xC0040004/0006/0007/0008`, and quality-only `Bad` —
 the worker evicts the cached connection, reconnects, and retries that read
@@ -76,10 +76,8 @@ once. Attempts are suppressed per `(ProgID, HRESULT)` with a 60s/300s/900s
 cooldown ladder, cleared when a retry no longer returns the code, and every
 attempt logs `server`, `hresult`, `healed`, and `episode_secs`. Writes are
 never retried this way: a per-item failure there does not prove the write was
-not applied. See TUNE-10 and bytehound-labs/opc-cli#28; if the `0xC0041F47` wedge is seen again, capture a
-cached-vs-fresh-connection sandwich read before restarting anything, then
-deploy this recovery — a healed retry after a sustained Bad episode, with no
-service restart, is the evidence it works.
+not applied. The `healed`/`episode_secs` log makes such episodes
+diagnosable after the fact.
 
 Each interactive browse session owns a separate server connection and mutable
 DA2 position. Inventory uses its own worker and connection, separate from

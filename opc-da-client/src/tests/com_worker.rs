@@ -727,10 +727,10 @@ async fn test_stale_connection_eviction() {
 async fn test_read_recovers_from_item_error_on_fresh_connection() {
     let state = Arc::new(MockState::default());
     // First connection generation fails every item read with the
-    // Yokogawa wedge code; a fresh connection reads Good.
+    // vendor item-error code; a fresh connection reads Good.
     state
         .item_error_code
-        .store(0xC004_1F47_u32 as i32, Ordering::Relaxed);
+        .store(0xC004_1234_u32 as i32, Ordering::Relaxed);
     let connector = Arc::new(ConfigurableMockConnector {
         state: state.clone(),
     });
@@ -761,7 +761,7 @@ async fn test_read_item_error_backoff_suppresses_repeat_reconnect() {
     let state = Arc::new(MockState::default());
     state
         .item_error_code
-        .store(0xC004_1F47_u32 as i32, Ordering::Relaxed);
+        .store(0xC004_1234_u32 as i32, Ordering::Relaxed);
     state
         .item_error_all_generations
         .store(true, Ordering::Relaxed);
@@ -783,7 +783,7 @@ async fn test_read_item_error_backoff_suppresses_repeat_reconnect() {
             .await
             .unwrap();
         assert!(
-            values[0].quality.starts_with("Bad — 0xC0041F47"),
+            values[0].quality.starts_with("Bad — 0xC0041234"),
             "unhealed item error must stay visible, got {}",
             values[0].quality
         );

@@ -51,6 +51,12 @@ Windows consumers retain
   worker; channel requests contain owned Rust values and opaque tokens.
 - Cached operations retry once only after classified connection errors:
   `0x800706BA`, `0x800706BF`, `0x800706BE`, or `0x80080005`.
+- Reads also retry once on a fresh connection after recoverable per-item
+  HRESULTs (excluding `S_OK`, standard permanent `0xC0040004/0006/0007/0008`,
+  and quality-only `Bad`), suppressed per `(ProgID, HRESULT)` by a
+  60s/300s/900s cooldown and logged with `healed`/`episode_secs`. Writes
+  never retry on per-item errors. Field context: TUNE-10 (`0xC0041F47`
+  station wedge on `Yokogawa.CSHIS_OPC.1`).
 - An interactive session has its own server connection and mutable DA2 position.
 - Inventory has a separate worker/connection from foreground operations.
 - Cancelled open/page replies avoid or close the associated session.

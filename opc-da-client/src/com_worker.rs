@@ -69,6 +69,7 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
             };
 
             let mut cache: HashMap<String, C::Server> = HashMap::new();
+            let mut item_error_backoffs = connection::ItemErrorBackoffs::default();
             let mut browse_sessions = BrowseSessions::default();
 
             while let Some(req) = rx.blocking_recv() {
@@ -105,9 +106,10 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
                         presentation,
                         reply,
                     } => {
-                        let result = Self::dispatch_with_retry(
+                        let result = Self::dispatch_read_with_retry(
                             &mut cache,
                             &connector,
+                            &mut item_error_backoffs,
                             &server,
                             |opc_server| {
                                 Self::handle_read(&server, &tag_ids, presentation, opc_server)

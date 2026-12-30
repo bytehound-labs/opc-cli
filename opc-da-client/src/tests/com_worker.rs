@@ -27,7 +27,7 @@ use crate::bindings::da::{tagOPCDATASOURCE, tagOPCITEMDEF, tagOPCITEMRESULT, tag
 use crate::provider::BrowseNodeFilter;
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 #[derive(Default)]
 struct MockState {
@@ -36,6 +36,8 @@ struct MockState {
     should_fail_write: AtomicBool,
     should_fail_with_connection_error: AtomicBool,
     should_panic_on_request: AtomicBool,
+    item_error_code: AtomicI32,
+    item_error_all_generations: AtomicBool,
     read_value: Mutex<String>,
     operation_threads: Mutex<Vec<std::thread::ThreadId>>,
     server_drop_threads: Mutex<Vec<std::thread::ThreadId>>,
@@ -47,6 +49,7 @@ struct ConfigurableMockConnector {
 
 struct ConfigurableMockServer {
     state: Arc<MockState>,
+    generation: usize,
 }
 
 impl Drop for ConfigurableMockServer {
@@ -61,6 +64,7 @@ impl Drop for ConfigurableMockServer {
 
 struct ConfigurableMockGroup {
     state: Arc<MockState>,
+    generation: usize,
 }
 
 impl ConnectedGroup for ConfigurableMockGroup {
@@ -123,6 +127,18 @@ impl ConnectedGroup for ConfigurableMockGroup {
         use windows::Win32::Foundation::S_OK;
 
         let value = self.state.read_value.lock().unwrap().clone();
+        let item_error_code = self.state.item_error_code.load(Ordering::Relaxed);
+        let item_error = if item_error_code != 0
+            && (self
+                .state
+                .item_error_all_generations
+                .load(Ordering::Relaxed)
+                || self.generation <= 1)
+        {
+            windows::core::HRESULT(item_error_code)
+        } else {
+            S_OK
+        };
         let item_state = tagOPCITEMSTATE {
             hClient: 0,
             ftTimeStamp: windows::Win32::Foundation::FILETIME::default(),
@@ -152,7 +168,7 @@ impl ConnectedGroup for ConfigurableMockGroup {
         // SAFETY: The non-null allocation is aligned, sized for one HRESULT,
         // and remains uniquely owned until RemoteArray is constructed.
         unsafe {
-            std::ptr::write(error_ptr, S_OK);
+            std::ptr::write(error_ptr, item_error);
         }
 
         Ok((
@@ -249,6 +265,7 @@ impl ConnectedServer for ConfigurableMockServer {
         }
         Ok(ConfigurableMockGroup {
             state: self.state.clone(),
+            generation: self.generation,
         })
     }
 
@@ -276,7 +293,7 @@ impl ServerConnector for ConfigurableMockConnector {
         if self.state.should_fail_connect.load(Ordering::Relaxed) {
             Err(OpcError::Internal("Connection failed".into()))
         } else {
-            self.state.connect_count.fetch_add(1, Ordering::Relaxed);
+            let generation = self.state.connect_count.fetch_add(1, Ordering::Relaxed) + 1;
             self.state
                 .operation_threads
                 .lock()
@@ -284,6 +301,7 @@ impl ServerConnector for ConfigurableMockConnector {
                 .push(std::thread::current().id());
             Ok(ConfigurableMockServer {
                 state: self.state.clone(),
+                generation,
             })
         }
     }
@@ -702,6 +720,119 @@ async fn test_stale_connection_eviction() {
         state.connect_count.load(Ordering::Relaxed),
         2,
         "Stale connection should be evicted and reconnected"
+    );
+}
+
+#[tokio::test]
+async fn test_read_recovers_from_item_error_on_fresh_connection() {
+    let state = Arc::new(MockState::default());
+    // First connection generation fails every item read with the
+    // Yokogawa wedge code; a fresh connection reads Good.
+    state
+        .item_error_code
+        .store(0xC004_1F47_u32 as i32, Ordering::Relaxed);
+    let connector = Arc::new(ConfigurableMockConnector {
+        state: state.clone(),
+    });
+    let worker = tokio::task::spawn_blocking(move || ComWorker::start(connector).unwrap())
+        .await
+        .unwrap();
+
+    let values = worker
+        .send_request(|reply| ComRequest::ReadTagValues {
+            server: "Mock.Server.1".to_string(),
+            tag_ids: vec!["Tag1".to_string()],
+            presentation: ReadPresentation::Semantic,
+            reply,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        state.connect_count.load(Ordering::Relaxed),
+        2,
+        "Read item error should evict and reconnect once"
+    );
+    assert_eq!(values[0].quality, "Good");
+}
+
+#[tokio::test]
+async fn test_read_item_error_backoff_suppresses_repeat_reconnect() {
+    let state = Arc::new(MockState::default());
+    state
+        .item_error_code
+        .store(0xC004_1F47_u32 as i32, Ordering::Relaxed);
+    state
+        .item_error_all_generations
+        .store(true, Ordering::Relaxed);
+    let connector = Arc::new(ConfigurableMockConnector {
+        state: state.clone(),
+    });
+    let worker = tokio::task::spawn_blocking(move || ComWorker::start(connector).unwrap())
+        .await
+        .unwrap();
+
+    for _ in 0..2 {
+        let values = worker
+            .send_request(|reply| ComRequest::ReadTagValues {
+                server: "Mock.Server.1".to_string(),
+                tag_ids: vec!["Tag1".to_string()],
+                presentation: ReadPresentation::Semantic,
+                reply,
+            })
+            .await
+            .unwrap();
+        assert!(
+            values[0].quality.starts_with("Bad — 0xC0041F47"),
+            "unhealed item error must stay visible, got {}",
+            values[0].quality
+        );
+    }
+
+    assert_eq!(
+        state.connect_count.load(Ordering::Relaxed),
+        2,
+        "second read inside the cooldown must not reconnect again"
+    );
+}
+
+#[tokio::test]
+async fn test_read_standard_item_error_does_not_reconnect() {
+    let state = Arc::new(MockState::default());
+    // OPC_E_UNKNOWNITEMID is permanent for this connection; a
+    // reconnect cannot cure an item missing from the address space.
+    state
+        .item_error_code
+        .store(0xC004_0007_u32 as i32, Ordering::Relaxed);
+    state
+        .item_error_all_generations
+        .store(true, Ordering::Relaxed);
+    let connector = Arc::new(ConfigurableMockConnector {
+        state: state.clone(),
+    });
+    let worker = tokio::task::spawn_blocking(move || ComWorker::start(connector).unwrap())
+        .await
+        .unwrap();
+
+    let values = worker
+        .send_request(|reply| ComRequest::ReadTagValues {
+            server: "Mock.Server.1".to_string(),
+            tag_ids: vec!["Tag1".to_string()],
+            presentation: ReadPresentation::Semantic,
+            reply,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        state.connect_count.load(Ordering::Relaxed),
+        1,
+        "standard permanent item errors must not reconnect"
+    );
+    assert!(
+        values[0].quality.starts_with("Bad — 0xC0040007"),
+        "got {}",
+        values[0].quality
     );
 }
 

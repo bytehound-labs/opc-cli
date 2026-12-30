@@ -37,7 +37,7 @@ fn is_connection_error(err: &OpcError) -> bool {
 /// for one reconnect-and-retry, bounded by [`ItemErrorBackoffs`].
 #[allow(clippy::cast_possible_wrap)]
 fn is_recoverable_item_error(code: i32) -> bool {
-    code != 0
+    code < 0
         && code != windows::core::HRESULT(0xC004_0004_u32 as i32).0
         && code != windows::core::HRESULT(0xC004_0006_u32 as i32).0
         && code != windows::core::HRESULT(0xC004_0007_u32 as i32).0
@@ -105,13 +105,28 @@ impl ItemErrorBackoffs {
     }
 }
 
-fn first_recoverable_code(outcome: &ReadOutcome) -> Option<i32> {
-    outcome
-        .item_errors
-        .iter()
-        .flatten()
-        .copied()
-        .find(|code| is_recoverable_item_error(*code))
+/// Claim recovery for the first recoverable code (in item order,
+/// deduplicated) whose cooldown allows an attempt. A suppressed
+/// code must not mask a different recoverable code later in a
+/// mixed batch, so every distinct code gets its own claim attempt;
+/// at most one reconnect still happens per read.
+fn claim_first_recoverable(
+    server_name: &str,
+    item_errors: &[Option<i32>],
+    backoffs: &mut ItemErrorBackoffs,
+    now: Instant,
+) -> Option<(i32, Instant)> {
+    let mut seen: Vec<i32> = Vec::new();
+    for code in item_errors.iter().flatten().copied() {
+        if !is_recoverable_item_error(code) || seen.contains(&code) {
+            continue;
+        }
+        seen.push(code);
+        if let Some(episode_start) = backoffs.claim(server_name, code, now) {
+            return Some((code, episode_start));
+        }
+    }
+    None
 }
 
 impl<C: ServerConnector + 'static> ComWorker<C> {
@@ -241,11 +256,10 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
     where
         F: Fn(&C::Server) -> OpcResult<ReadOutcome>,
     {
-        let Some(code) = first_recoverable_code(&first) else {
-            return first.values;
-        };
         let now = Instant::now();
-        let Some(episode_start) = backoffs.claim(server_name, code, now) else {
+        let Some((code, episode_start)) =
+            claim_first_recoverable(server_name, &first.item_errors, backoffs, now)
+        else {
             return first.values;
         };
         let hresult = format!("0x{:08X}", code.cast_unsigned());
@@ -355,6 +369,35 @@ mod tests {
         assert_eq!(
             backoffs.claim("Srv", KNOWN_WEDGE_CODE, t1 + Duration::from_secs(300)),
             Some(t0)
+        );
+    }
+
+    #[test]
+    fn claim_first_recoverable_skips_suppressed_codes_in_mixed_batch() {
+        let mut backoffs = ItemErrorBackoffs::default();
+        let t0 = Instant::now();
+        // Put the offline-station code into cooldown first.
+        assert_eq!(backoffs.claim("Srv", OFFLINE_CODE, t0), Some(t0));
+
+        let errors = [Some(OFFLINE_CODE), Some(KNOWN_WEDGE_CODE)];
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(
+            claim_first_recoverable("Srv", &errors, &mut backoffs, t1),
+            Some((KNOWN_WEDGE_CODE, t1)),
+            "a suppressed first code must not mask a later recoverable code"
+        );
+
+        // Both codes suppressed now: no claim.
+        assert_eq!(
+            claim_first_recoverable("Srv", &errors, &mut backoffs, t1),
+            None
+        );
+        // Permanent codes and successes are never claimed.
+        #[allow(clippy::cast_possible_wrap)]
+        let permanent = 0xC004_0007_u32 as i32;
+        assert_eq!(
+            claim_first_recoverable("Srv", &[Some(permanent), None, Some(0)], &mut backoffs, t1),
+            None
         );
     }
 

@@ -76,7 +76,7 @@ once. Attempts are suppressed per `(ProgID, HRESULT)` with a 60s/300s/900s
 cooldown ladder, cleared when a retry no longer returns the code, and every
 attempt logs `server`, `hresult`, `healed`, and `episode_secs`. Writes are
 never retried this way: a per-item failure there does not prove the write was
-not applied. See TUNE-10; if the `0xC0041F47` wedge is seen again, capture a
+not applied. See TUNE-10 and bytehound-labs/opc-cli#28; if the `0xC0041F47` wedge is seen again, capture a
 cached-vs-fresh-connection sandwich read before restarting anything, then
 deploy this recovery — a healed retry after a sustained Bad episode, with no
 service restart, is the evidence it works.

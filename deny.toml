@@ -18,15 +18,22 @@ all-features = true
 [advisories]
 version = 2
 ignore = [
-  # anyhow 1.0.101: `Error::downcast_mut()` is unsound. Neither workspace crate
-  # calls `downcast_mut`, and anyhow >= 1.0.103 fixes it. TEMPORARY: the
-  # `cargo update -p anyhow` lockfile bump is deferred until in-flight branches
-  # that also edit Cargo.lock have landed; drop this entry with that bump.
-  "RUSTSEC-2026-0190",
+  # anyhow: the previous temporary ignore for RUSTSEC-2026-0190 was dropped
+  # with the lockfile bump to anyhow 1.0.105, which contains the fix.
   # paste 1.0.15 is unmaintained. It is a compile-time-only proc-macro pulled in
   # transitively by ratatui 0.29 (opc-cli), with no safe upgrade path yet.
   # Revisit when ratatui is upgraded to a release that no longer depends on it.
   "RUSTSEC-2024-0436",
+  # chrono is flagged unmaintained (status-only advisory, no patched release
+  # exists). The workspace uses it only to convert COM FILETIME/OLE dates to
+  # local timestamp strings in helpers.rs; it never parses untrusted input.
+  # Revisit when a maintained date/time crate replaces it.
+  "RUSTSEC-2026-0543",
+  # tokio `AsyncFd::new` and related constructors are unsound in the locked
+  # tokio 1.50.0 (newer releases are excluded by dependency requirements).
+  # Neither workspace crate constructs `AsyncFd` (verified by source search);
+  # revisit on the next tokio bump that reaches a patched release.
+  "RUSTSEC-2026-0386",
 ]
 
 [licenses]

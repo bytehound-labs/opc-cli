@@ -145,7 +145,7 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
                 continue;
             }
 
-            browse_path.push(branch.clone());
+            browse_path.push(branch);
             let recurse_result = Self::browse_recursive(
                 server,
                 tags,

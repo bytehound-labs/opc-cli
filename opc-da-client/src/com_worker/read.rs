@@ -11,6 +11,19 @@ use crate::helpers::{
 use crate::opc_da::typedefs::{GroupHandle, ItemHandle};
 use crate::provider::TagValue;
 
+/// Result of one native read attempt.
+///
+/// `item_errors[i]` is the raw per-item HRESULT for `values[i]` when the
+/// server rejected the item at `AddItems` or failed it at `Read`, and
+/// `None` when the item read at the COM level (including quality-only
+/// `Bad`). The public [`TagValue`] quality string alone cannot drive
+/// connection recovery, so the dispatch layer consumes these codes
+/// before the values leave the worker.
+pub(super) struct ReadOutcome {
+    pub values: Vec<TagValue>,
+    pub item_errors: Vec<Option<i32>>,
+}
+
 impl<C: ServerConnector + 'static> ComWorker<C> {
     #[allow(clippy::too_many_lines)]
     pub(super) fn handle_read(
@@ -18,7 +31,7 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
         tag_ids: &[String],
         presentation: ReadPresentation,
         opc_server: &C::Server,
-    ) -> OpcResult<Vec<TagValue>> {
+    ) -> OpcResult<ReadOutcome> {
         let span = tracing::info_span!(target: "opc_da_client::com_worker",
             "opc.read_tag_values",
             server = %server_name,
@@ -90,6 +103,7 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
                 timestamp: String::new(),
             })
             .collect();
+        let mut item_errors: Vec<Option<i32>> = vec![None; tag_ids.len()];
 
         let mut server_handles: Vec<ItemHandle> = Vec::new();
         let mut valid_indices = Vec::new();
@@ -111,6 +125,7 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
                     "read_tag_values: add_items rejected tag"
                 );
                 tag_values[idx].quality = format!("Bad — {hint}");
+                item_errors[idx] = Some(error.0);
             }
         }
 
@@ -118,7 +133,10 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
             if let Err(e) = opc_server.remove_group(server_handle, true) {
                 tracing::warn!(target: "opc_da_client::com_worker", error = ?e, operation = "read_tag_values", "Failed to remove OPC group during cleanup");
             }
-            return Ok(tag_values);
+            return Ok(ReadOutcome {
+                values: tag_values,
+                item_errors,
+            });
         }
 
         let (item_states, read_errors) = group.read(OPC_DS_DEVICE, &server_handles)?;
@@ -147,6 +165,9 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
                 );
                 ("Error".to_string(), format!("Bad — {full_msg}"))
             };
+            if !read_error.is_ok() {
+                item_errors[*idx] = Some(read_error.0);
+            }
 
             tag_values[*idx] = TagValue {
                 tag_id: tag_ids[*idx].clone(),
@@ -164,6 +185,9 @@ impl<C: ServerConnector + 'static> ComWorker<C> {
         if let Err(e) = opc_server.remove_group(server_handle, true) {
             tracing::warn!(target: "opc_da_client::com_worker", error = ?e, operation = "read_tag_values", "Failed to remove OPC group during cleanup");
         }
-        Ok(tag_values)
+        Ok(ReadOutcome {
+            values: tag_values,
+            item_errors,
+        })
     }
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Read recovery from stale cached connections: when a read returns recoverable per-item HRESULTs (for example Yokogawa CSHIS_OPC `0xC0041F47`, where every item of one restarted station stays Bad on the cached connection while siblings stay Good), the worker now evicts the connection, reconnects, and retries the read once, with per-`(ProgID, HRESULT)` 60s/300s/900s cooldown suppression and `healed`/`episode_secs` logging. Writes are never retried on per-item errors. Field context and deployment experiment plan: TUNE-10, bytehound-labs/opc-cli#28.
+
 ### Added
 
 - Added runtime inventory batch-size control for bounded native browse slices.
